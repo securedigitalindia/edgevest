@@ -291,11 +291,13 @@ def init_db():
     print("  ✓  Table ready: ticks")
 
     # -------------------------------------------------------
-    # option_chain_5m — 5-min full option-chain snapshots.
-    # Standalone analysis dataset (calendar-spread research) — NOT a
-    # candle-building buffer like `ticks`, so no retention/cleanup job.
+    # option_chain_5m — full option-chain snapshots, every 1 min since
+    # 2026-12-02 (5-min before; the name was kept). Analysis dataset
+    # (calendar-spread research) + chain-trigger input. Retention: the 16:00
+    # EOD tasks thin days older than 7 to the 5-min slots
+    # (queries.thin_option_chain_snapshots) — nothing is ever fully deleted.
     # INSERT OR IGNORE only (idempotency guard against poller-restart
-    # re-capture of the same 5-min slot), never OR REPLACE.
+    # re-capture of the same 1-min slot), never OR REPLACE.
     # -------------------------------------------------------
     cur.execute("""
         CREATE TABLE IF NOT EXISTS option_chain_5m (

@@ -194,10 +194,18 @@ def _run_startup_tasks():
     print("───────────────────────────────────────────────────\n")
 
 
-def _run_chain_triggers_safe():
-    """Thread target for chain_triggers.run_chain_triggers() — an uncaught exception in a
+def _run_chain_cycle_safe():
+    """Thread target for one option-chain cycle: capture the snapshot, then evaluate the chain
+    triggers against it. Both run here, off the main 5s loop — capture makes 9 sequential
+    Upstox calls, and at the 1-min cadence (2026-12-02) running it inline would pause tick/LTP
+    polling every minute. Capture failing doesn't skip the triggers: they check the latest
+    snapshot's age themselves (chain_triggers._MAX_SNAPSHOT_AGE). An uncaught exception in a
     background thread doesn't crash the poller, but prints Python's default (noisy) traceback;
-    this keeps the log line consistent with every other best-effort task here."""
+    this keeps the log lines consistent with every other best-effort task here."""
+    try:
+        option_chain_capture.run_capture()
+    except Exception as e:
+        print(f"  [option chain capture failed]  {e}", flush=True)
     try:
         chain_triggers.run_chain_triggers()
     except Exception as e:
@@ -411,10 +419,10 @@ def _run_eod_tasks(daily_alerts: list):
     """
     Run at 16:00 IST after market close.
     Upstox has complete EOD data by then.
-    Full sync + tick cleanup + expiry cache refresh.
+    Full sync + tick cleanup + option-chain thinning + expiry cache refresh.
     """
     from sync.daily_sync import run_daily_sync
-    from db.queries import cleanup_ticks
+    from db.queries import cleanup_ticks, thin_option_chain_snapshots
 
     now = _ist_now()
     print(f"\n[{now.strftime('%H:%M IST')}]  ── EOD tasks ───────────────────────────────────")
@@ -434,6 +442,13 @@ def _run_eod_tasks(daily_alerts: list):
         print(f"  Deleted {deleted} tick row(s).\n", flush=True)
     except Exception as e:
         print(f"  [tick cleanup failed]  {e}", flush=True)
+
+    print("Thinning option-chain snapshots older than 7 days to 5-min...")
+    try:
+        deleted = thin_option_chain_snapshots(days_full=7)
+        print(f"  Deleted {deleted} option-chain row(s).\n", flush=True)
+    except Exception as e:
+        print(f"  [option-chain thinning failed]  {e}", flush=True)
 
     print("Refreshing option expiry dates and F&O instruments from Upstox...")
     # F&O instruments first (same reasoning as the startup-task ordering): expiry_cache's
@@ -535,12 +550,12 @@ def run_live(force: bool = False):
     for w in watchers.values():
         w.mark_startup()
 
-    # Separate 5-min timer for option-chain snapshot capture. Deliberately its
-    # own CandleWatcher instance (not the "5m" candle watcher above) — sharing
+    # Separate 1-min timer for option-chain snapshot capture + chain triggers (5-min
+    # until 2026-12-02). Deliberately its own CandleWatcher instance — sharing one
     # would mean whichever caller checks should_build() first consumes that
     # boundary's single True, starving the other. Fully independent of
     # candle-building / ticks / price_cache; feeds only option_chain_5m.
-    option_chain_watcher = CandleWatcher(5)
+    option_chain_watcher = CandleWatcher(1)
     option_chain_watcher.mark_startup()
 
     if not ikeys:
@@ -570,7 +585,7 @@ def run_live(force: bool = False):
 
     error_streak = 0
     daily_alerts: list[dict] = []   # accumulates every signal fired today
-    chain_triggers_thread: threading.Thread | None = None   # background run — see below
+    chain_cycle_thread: threading.Thread | None = None   # background run — see below
     _poll_count  = 0                # periodic GC counter
     _close_entries_done = False     # fires once, when the clock crosses market close
     _close_entry_cutoff_minutes = GAME_NIFTY_CLOSE_ENTRY_CUTOFF_IST[0] * 60 + GAME_NIFTY_CLOSE_ENTRY_CUTOFF_IST[1]
@@ -595,30 +610,24 @@ def run_live(force: bool = False):
                               flush=True)
             print("  Done.\n", flush=True)
 
-        # 5-min option-chain snapshot capture — own fetch mechanism (option-chain
-        # endpoint, not per-instrument LTP), fully separate from _all_ikeys below.
+        # 1-min option-chain cycle (capture + chain triggers) — own fetch mechanism
+        # (option-chain endpoint, not per-instrument LTP), fully separate from _all_ikeys below.
+        #
+        # Runs in a background thread, never inline. Confirmed 2026-09-22 (prod log): a slow
+        # chain-trigger evaluation (~2 min, before the get_ltp/get_merged_cadence_dates
+        # dedup+index fixes) run inline here stalled the ENTIRE poller for that whole time — no
+        # LTP polls, no ticks recorded, no candles built, visible as "only 0 tick(s) — skipped"
+        # on the next candle close. Since the 1-min cadence (2026-12-02) the capture's own 9
+        # Upstox calls run in the same thread too. A still-running previous cycle means this
+        # minute is skipped rather than stacking up concurrent captures/evaluations.
         if option_chain_watcher.should_build():
-            try:
-                option_chain_capture.run_capture()
-            except Exception as e:
-                print(f"  [option chain capture failed]  {e}", flush=True)
-
-            # run_chain_triggers() used to run inline, right here, blocking this loop.
-            # Confirmed 2026-09-22 (prod log): a slow evaluation cycle (~2 min, before the
-            # get_ltp/get_merged_cadence_dates dedup+index fixes) stalled the ENTIRE poller
-            # for that whole time — no LTP polls, no ticks recorded, no candles built,
-            # visible as "only 0 tick(s) — skipped" on the next candle close. Those fixes
-            # make a normal cycle fast, but nothing guarantees every future cycle stays
-            # fast (Upstox rate-limiting, DB growth, a network hiccup) — so this now runs
-            # in a background thread instead, and a still-running previous thread means
-            # this cycle's run is skipped rather than stacking up concurrent evaluations.
-            if chain_triggers_thread is not None and chain_triggers_thread.is_alive():
-                print("  [chain triggers]  previous run still in progress — skipping this cycle", flush=True)
+            if chain_cycle_thread is not None and chain_cycle_thread.is_alive():
+                print("  [option chain cycle]  previous run still in progress — skipping this minute", flush=True)
             else:
-                chain_triggers_thread = threading.Thread(
-                    target=_run_chain_triggers_safe, name="chain-triggers", daemon=True
+                chain_cycle_thread = threading.Thread(
+                    target=_run_chain_cycle_safe, name="option-chain-cycle", daemon=True
                 )
-                chain_triggers_thread.start()
+                chain_cycle_thread.start()
 
         # Build full key list: trigger instruments + spot indices + open trade legs
         try:

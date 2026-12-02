@@ -175,6 +175,29 @@ def cleanup_ticks(days_to_keep: int = 7) -> int:
     return deleted
 
 
+def thin_option_chain_snapshots(days_full: int = 7) -> int:
+    """
+    Retention for option_chain_5m since the 1-min capture cadence (2026-12-02): keep every 1-min
+    snapshot for the last `days_full` days, and for anything older keep only the snapshots on a
+    5-min boundary (minute ending in 0 or 5 — the old cadence's slots, so long-term history keeps
+    exactly the shape every backtest/analysis script was built on). Returns rows deleted.
+    Run once a day from the poller's 16:00 EOD tasks. Days captured before 2026-12-02 are
+    5-min already, so nothing there matches.
+
+    ts is 'YYYY-MM-DDTHH:MM:SSZ'; character 16 is the minute's last digit. The substr() filter is
+    fine here (one bulk delete a day, after close) — never use it in a backtest's hot path.
+    """
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days_full)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    conn = get_connection()
+    cur = conn.execute(
+        "DELETE FROM option_chain_5m WHERE ts < ? AND substr(ts, 16, 1) NOT IN ('0', '5')", (cutoff,)
+    )
+    deleted = cur.rowcount
+    conn.commit()
+    conn.close()
+    return deleted
+
+
 def write_option_chain_snapshot(rows: list[dict]) -> int:
     """
     Batch-write option-chain snapshot rows to option_chain_5m.

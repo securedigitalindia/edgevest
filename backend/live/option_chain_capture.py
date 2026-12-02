@@ -1,6 +1,7 @@
 # ============================================================
 #  Drishti — live/option_chain_capture.py
-#  5-minute full option-chain snapshot capture.
+#  1-minute full option-chain snapshot capture (5-minute until 2026-12-02;
+#  the table is still named option_chain_5m).
 #
 #  Standalone data-capture mechanism, separate from the 5s get_ltp()
 #  poll loop — feeds the option_chain_5m table only. Does not touch
@@ -35,7 +36,7 @@
 #      .market_data    : MarketData      (ltp, oi, volume, close_price, bid/ask, prev_oi)
 #      .option_greeks  : AnalyticsData   (vega, theta, gamma, delta, iv, pop)
 #
-#  Usage (called from live/poller.py on its own 5-min timer):
+#  Usage (called from live/poller.py on its own 1-min timer, in a background thread):
 #      from live import option_chain_capture
 #      option_chain_capture.run_capture()
 # ============================================================
@@ -108,19 +109,19 @@ def _get_api() -> upstox_client.OptionsApi:
 
 def _boundary_ts(now_utc: datetime | None = None) -> str:
     """
-    Round current UTC time down to the nearest 5-min mark (:00, :05, ... :55).
+    Round current UTC time down to the minute (seconds dropped).
 
-    NSE market-open-aligned 5-min candle boundaries (09:15, 09:20, ... IST)
-    coincide exactly with plain clock-aligned 5-min boundaries in UTC, since
-    the IST offset (5h30m = 330 min) is itself a multiple of 5. Rounding
-    down like this gives a deterministic, restart-safe slot timestamp —
-    the UNIQUE(ts, symbol, expiry_date, strike, opt_type) constraint on
-    option_chain_5m relies on repeated captures within the same slot
-    producing the same ts.
+    Capture runs every minute since 2026-12-02 (was every 5 min — the table
+    keeps its old name option_chain_5m). A plain minute floor is
+    restart-safe: the UNIQUE(ts, symbol, expiry_date, strike, opt_type)
+    constraint on option_chain_5m relies on repeated captures within the
+    same slot producing the same ts. Minutes ending in 0/5 still line up
+    with the old 5-min slots (IST's 330-min offset is a multiple of 5), which
+    is what queries.thin_option_chain_snapshots() keeps once a day is older
+    than a week.
     """
     now_utc = now_utc or datetime.now(timezone.utc)
-    floor_minute = (now_utc.minute // 5) * 5
-    boundary = now_utc.replace(minute=floor_minute, second=0, microsecond=0)
+    boundary = now_utc.replace(second=0, microsecond=0)
     return boundary.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
@@ -189,9 +190,9 @@ def run_capture() -> int:
     """
     Full sweep: all SYMBOLS x every (expiry_type, rank) pair in EXPIRY_RANKS
     (9 calls/snapshot: weekly 0-3, monthly 0-2, quarterly 0-1), written
-    in one batch. Intended to be called once every 5 min from the poller's
-    main loop, wrapped in try/except by the caller so a failure here never
-    crashes the poll loop.
+    in one batch. Called once a minute from the poller's background
+    chain-cycle thread (live/poller._run_chain_cycle_safe), which wraps it in
+    try/except so a failure here never crashes the poll loop.
 
     Returns number of rows written (0 if nothing captured).
     """

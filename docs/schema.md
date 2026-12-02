@@ -63,7 +63,7 @@ Latest known LTP per Upstox instrument key, upserted every poll cycle by `update
 
 ### `option_chain_5m`
 
-Standalone analysis dataset (calendar-spread research; also the PE ratio diagonal strategy's backtest source, `docs/prd/pe-ratio-diagonal-strategy.md`) — a 5-minute-resolution snapshot of the full NIFTY option chain (weekly/monthly/quarterly ranks 0-4 each, all strikes, CE+PE), captured by `live/option_chain_capture.py` inside the poller's main loop. **Not** a candle-building buffer like `ticks` — no retention/cleanup job exists for it.
+Standalone analysis dataset (calendar-spread research; also the PE ratio diagonal strategy's backtest source, `docs/prd/pe-ratio-diagonal-strategy.md`) — a snapshot of the full NIFTY option chain (all strikes, CE+PE, the expiry ranks in `live/option_chain_capture.py`'s `EXPIRY_RANKS`), captured by `live/option_chain_capture.py` in the poller's background option-chain thread. **Cadence:** every 5 minutes until 2026-12-02, every **1 minute** since (the table name was kept). **Retention:** the 16:00 EOD tasks (`queries.thin_option_chain_snapshots(days_full=7)`) keep every 1-min snapshot for the last 7 days and only the 5-min slots (minute ending 0/5) for anything older, so long-term history stays 5-min.
 
 Weekly/monthly depth widened from ranks 0-2 to 0-4 on 2026-09-09: the PE diagonal strategy skips the imminent weekly expiry when its DTE<=1, which can push its own needed 3rd expiry to rank 3 (if the skipped one is itself weekly-classified, not month-end) — rank 2 alone silently missed that leg (confirmed: understated one entry's true debit by >2x before a live-Upstox-fallback caught it on the analysis side). Ranks 0-2 only ever get skipped by at most one, so rank 3 is the true requirement; rank 4 is headroom. Same day, `"quarterly"` was added as a third captured type: NIFTY's near-term expiry calendar buckets some non-quarterly-spaced dates as `"quarterly"` (e.g. 2026-09-29, ~7 days after 2026-09-22, is `quarterly[0]` not `monthly`), which was previously invisible to any weekly+monthly-only cadence read and caused one entry's 3rd expiry to resolve 17x too far out.
 
@@ -80,7 +80,7 @@ Weekly/monthly depth widened from ranks 0-2 to 0-4 on 2026-09-09: the PE diagona
 | `opt_type` | TEXT NOT NULL | `"CE"` \| `"PE"` |
 | `ltp` / `oi` / `iv` | REAL | All nullable |
 
-- **UNIQUE**: `(ts, symbol, expiry_date, strike, opt_type)` — the writer uses `INSERT OR IGNORE` (never `OR REPLACE`) against this key, making a poller-restart re-capture of the same 5-min slot a no-op rather than a duplicate.
+- **UNIQUE**: `(ts, symbol, expiry_date, strike, opt_type)` — the writer uses `INSERT OR IGNORE` (never `OR REPLACE`) against this key, making a poller-restart re-capture of the same 1-min slot a no-op rather than a duplicate.
 - **Indexes**: `idx_option_chain_5m_sym_ts` on `(symbol, ts DESC)`; `idx_option_chain_5m_strike_expiry` on `(symbol, expiry_date, strike, opt_type)`.
 
 ---

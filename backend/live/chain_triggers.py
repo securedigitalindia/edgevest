@@ -1,6 +1,6 @@
 # ============================================================
 #  Drishti — live/chain_triggers.py
-#  Option-chain triggers: evaluated once per 5-min option_chain_5m
+#  Option-chain triggers: evaluated once per 1-min (5-min until 2026-12-02) option_chain_5m
 #  snapshot (called by live/poller.py right after run_capture()), and
 #  on fire create a DRAFT trade — never an open one, no alert, no margin
 #  until an admin publishes it (see add_manual_trade(status="draft")).
@@ -114,7 +114,7 @@ def _evaluate_calendar_ratio_credit(cfg: dict, fut_ltp: float, ts: str, merged: 
             queries.release_chain_trigger_fire(fire_id)   # let the next snapshot retry
             print(f"  [chain_triggers] {cfg['name']} {side}: draft creation failed — {e}", flush=True)
             key = (cfg["name"], side, today.isoformat())
-            if key not in _failure_alerted:   # one failure alert per trigger/side/day, not one per 5-min retry
+            if key not in _failure_alerted:   # one failure alert per trigger/side/day, not one per 1-min retry
                 _failure_alerted.add(key)
                 _send_alert(draft_error=str(e), **alert_args)
 

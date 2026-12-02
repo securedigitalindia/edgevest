@@ -178,7 +178,7 @@ TRIGGERS = []
 # -----------------------------------------------------------
 # Option-chain triggers (live/chain_triggers.py)
 # -----------------------------------------------------------
-# Evaluated once per 5-min option_chain_5m snapshot; on fire they create a DRAFT
+# Evaluated once per 1-min option_chain_5m snapshot (5-min until 2026-12-02); on fire they create a DRAFT
 # trade (never an open one — publish it from the Dashboard's Draft Strategies panel).
 def _calendar_ratio_trigger(name: str, itm_points: float, *, far_strike_offset: float = 400,
                              max_debit_pts: float | None = None, min_credit_pts: float | None = None,
@@ -210,7 +210,7 @@ def _calendar_ratio_trigger(name: str, itm_points: float, *, far_strike_offset: 
     }
 
 
-# Evaluated once per 5-min option_chain_5m snapshot; on fire they create a DRAFT trade
+# Evaluated once per 1-min option_chain_5m snapshot (5-min until 2026-12-02); on fire they create a DRAFT trade
 # (never an open one — publish it from the Dashboard's Draft Strategies panel). All three
 # below are the same 1:2 calendar/diagonal shape (_calendar_ratio_trigger) at different
 # itm_points — add a fourth by adding one more call, no other config duplication needed.
