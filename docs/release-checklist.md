@@ -2,7 +2,7 @@
 
 How to cut and ship an EdgeVest release — versioning convention, backend
 steps, frontend steps, and the current outstanding items as of the last time
-this doc was updated (see the newest "Status as of" section below — currently 2026-09-22, `v7.7.0`, unreleased).
+this doc was updated (see the newest "Status as of" section below — currently 2026-12-02, `v7.8.5`).
 
 ## Branching model
 
@@ -118,6 +118,30 @@ frontend/deploy/deploy.sh current  <prod|staging|dev>
 Dev and staging can go through step 4 independently, any time, without
 waiting on the backend/prod steps — they're lower-stakes and don't share
 prod's Razorpay keys or DB.
+
+## Rule: every release tag ships with its release steps
+
+Whenever a tag is created (and pushed), the same message must list the exact steps to release **that** tag, never just "tag pushed":
+1. whether it is backend, frontend or both (frontend-only changes need no EC2 work; backend-only changes need no `deploy.sh`);
+2. **schema:** say plainly whether there is a DB schema change, and if so whether it needs `python poller.py init` or creates itself;
+3. EC2: `git fetch --tags && git checkout main && git pull` → `git describe --tags` must print the tag → which services to restart (`edgevest-web` and/or `edgevest-poller`) → the log line to check;
+4. frontend (only if it changed): `echo y | frontend/deploy/deploy.sh deploy prod <tag>`;
+5. anything that surprises on the first market morning (deleted drafts, newly enabled triggers, message volume);
+6. how to roll back.
+
+## Status as of 2026-12-02 (`v7.8.5` — backend-only; chain-trigger series v7.8.2 → v7.8.5)
+
+| Tag | What | Backend | Frontend | Schema |
+|---|---|---|---|---|
+| `v7.8.1` | all old chain triggers disabled | restart poller | — | none |
+| `v7.8.2` | 5 conviction triggers (3 vertical 1:2, diagonal 1:3, Buy1/Sell4 far), Draft Strategies filter (strategy + conviction), morning draft clean-up, `buy1_sell2_vertical` day strategy (not on dashboard) | restart web + poller | **deployed to prod 2026-11-15** | none |
+| `v7.8.3` | clean-up moved into the 09:00 pre-market tasks (`_run_market_open_game_tasks()`) | restart web + poller | none (prod stays `v7.8.2`) | none |
+| `v7.8.4` | triggers fire per strike and again on each conviction rise (no once-per-side-per-day cap) | restart web + poller | none | **new table `chain_trigger_signals`** — creates itself on first use; optional `python poller.py init` (idempotent) |
+| `v7.8.5` | **hotfix:** v7.8.4 accidentally deleted `_EVALUATORS` / `_NO_FUT_TYPES` from `live/chain_triggers.py` → every cycle logged `[chain triggers failed]  name '_EVALUATORS' is not defined`, no drafts/alerts since v7.8.4 went live; restored both | restart poller | none | none |
+
+Release steps for `v7.8.5` on EC2: `cd /home/ubuntu/edgevest && git fetch --tags && git checkout main && git pull && git describe --tags` (must print `v7.8.5`) → `sudo systemctl restart edgevest-poller` → `sudo journalctl -u edgevest-poller --since today --no-pager | grep chain_trigger | tail -40` (expect `… N of M liquid strikes meet the rule`, no `_EVALUATORS` error). Rollback: `git checkout v7.8.1` (all triggers off) and restart the poller — v7.8.4 is broken, don't roll back to it.
+
+Release steps for `v7.8.4` on EC2 (superseded — broken, see `v7.8.5`): `cd /home/ubuntu/edgevest && git fetch --tags && git checkout main && git pull && git describe --tags` (must print `v7.8.4`) → optionally `cd backend && source venv/bin/activate && python poller.py init` → `sudo systemctl restart edgevest-web edgevest-poller` → `sudo journalctl -u edgevest-poller --since today --no-pager | grep chain_triggers | tail -40` (expect `… N of M liquid strikes meet the rule`, `FIRED … (up from …)`). Rollback: `git checkout v7.8.3` (or `v7.8.1` = all triggers off) and restart. Heads-up: up to ~33 drafts / Telegram messages a day (avg ~11 across the five triggers on the stored Sep–Nov chain); the 09:00 clean-up deletes unreviewed trigger drafts from earlier days. No profit-and-loss backtest exists for the diagonal / Buy1-Sell4 triggers.
 
 ## Status as of 2026-10-02 (`v7.7.19` — patch on top of `v7.7.18`, backend-only)
 

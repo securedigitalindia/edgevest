@@ -360,6 +360,15 @@ def _evaluate_diagonal_debit_conviction(cfg: dict, fut_ltp, ts: str, merged: lis
                 f"credit {-debit:g}" if debit < 0 else f"debit {debit:g}", rule_label)
 
 
+_EVALUATORS = {
+    "calendar_ratio_credit": _evaluate_calendar_ratio_credit,
+    "pe_ratio_diagonal_credit": _evaluate_pe_ratio_diagonal_credit,
+    "vertical_ratio_credit": _evaluate_vertical_ratio_credit,
+    "diagonal_debit_conviction": _evaluate_diagonal_debit_conviction,
+}
+_NO_FUT_TYPES = {"vertical_ratio_credit", "diagonal_debit_conviction"}   # price off the snapshot's spot — never wait on (or skip for) the Upstox futures fetch
+
+
 def _fetch_fut_ltp(symbol: str) -> float | None:
     """Front-month future's live LTP for `symbol` — one Upstox call. Callers cache this per
     run_chain_triggers() call so every trigger on the same symbol shares one fetch instead of
