@@ -246,15 +246,19 @@ def _evaluate_vertical_ratio_credit(cfg: dict, fut_ltp, ts: str, merged: list[st
         k_buy, k_sell = entry + sign * cfg["buy_points"], entry + sign * cfg["sell_points"]
         buy_ltp, buy_oi = queries.get_chain_quote(ts, symbol, expiry, k_buy, side)
         sell_ltp, sell_oi = queries.get_chain_quote(ts, symbol, expiry, k_sell, side)
+        head = f"  [chain_triggers] {cfg['name']} {side}: E={int(entry)} K={int(k_buy)}/{int(k_sell)} spot={spot:.1f} expiry={expiry}"
         if buy_ltp is None or sell_ltp is None:
+            missing = " + ".join(n for n, v in (("buy", buy_ltp), ("sell", sell_ltp)) if v is None)
+            print(f"{head}  NO PRICE ({missing} strike not in snapshot) — skipped", flush=True)
             continue
         credit = round(cfg["sell_lots"] * sell_ltp - cfg["buy_lots"] * buy_ltp, 2)
-        liquid = (buy_oi or 0) >= cfg["min_oi"] and (sell_oi or 0) >= cfg["min_oi"]
+        thin = [f"{n} OI {int(v or 0):,} < {cfg['min_oi']:,}" for n, v in (("buy", buy_oi), ("sell", sell_oi)) if (v or 0) < cfg["min_oi"]]
         rule_label = f"credit >= {cfg['min_credit_pts']:g}, OI >= {cfg['min_oi']:g}"
-        met = credit >= cfg["min_credit_pts"] and liquid
-        print(f"  [chain_triggers] {cfg['name']} {side}: E={int(entry)} K={int(k_buy)}/{int(k_sell)} spot={spot:.1f} "
-              f"buy={buy_ltp} sell={sell_ltp} oi={int(buy_oi or 0)}/{int(sell_oi or 0)} -> credit {credit:g}  "
-              f"({rule_label}: {'MET' if met else 'not met'})", flush=True)
+        met = credit >= cfg["min_credit_pts"] and not thin
+        verdict = (f"NOT LIQUID ({'; '.join(thin)})" if thin
+                   else f"MET, {_conviction(cfg, credit)}" if met else "not met")
+        print(f"{head} buy={buy_ltp} sell={sell_ltp} oi={int(buy_oi or 0):,}/{int(sell_oi or 0):,} -> credit {credit:g}  "
+              f"({rule_label}: {verdict})", flush=True)
         if not met:
             continue
 
@@ -332,25 +336,48 @@ def _evaluate_diagonal_debit_conviction(cfg: dict, fut_ltp, ts: str, merged: lis
     for side in cfg["sides"]:
         sign = 1 if side == "CE" else -1   # PE: far leg and OTM lie below, CE above
         lo, hi = (entry - cfg["itm_points"], entry + cfg["otm_points"]) if side == "CE" else (entry - cfg["otm_points"], entry + cfg["itm_points"])
+        thr = cfg["max_debit_pts"]
+        rule_label = (f"debit < {thr:g}" if thr > 0 else f"credit > {-thr:g}") + f" (strikes {int(lo)}-{int(hi)})"
+        oi_rule = f"OI near>={cfg['near_min_oi']:,} far>={cfg['far_min_oi']:,}"
+        near_act = "BUY" if cfg["near_qty"] > 0 else "SELL"
+        far_act = "BUY" if cfg["far_qty"] > 0 else "SELL"
+        print(f"  [chain_triggers] {cfg['name']} {side}: E={int(entry)} spot={spot:.1f} near={near} far={far} "
+              f"{near_act} {abs(cfg['near_qty'])} @ S, {far_act} {abs(cfg['far_qty'])} @ S{'+' if sign > 0 else '-'}{cfg['far_offset']} "
+              f"— rule {rule_label}, {oi_rule}", flush=True)
         cands = []   # (debit, S, far_strike, near_ltp, far_ltp) for every liquid strike in the range
         k = lo
         while k <= hi:
             far_strike = k + sign * cfg["far_offset"]
             near_ltp, near_oi = queries.get_chain_quote(ts, symbol, near, k, side)
             far_ltp, far_oi = queries.get_chain_quote(ts, symbol, far, far_strike, side)
-            if near_ltp is not None and far_ltp is not None and (near_oi or 0) >= cfg["near_min_oi"] and (far_oi or 0) >= cfg["far_min_oi"]:
-                cands.append((round(cfg["near_qty"] * near_ltp + cfg["far_qty"] * far_ltp, 2), k, far_strike, near_ltp, far_ltp))
+            # One log line per strike, every cycle — the same detail the vertical trigger prints,
+            # so a no-fire is explainable from the log alone (no price, illiquid, or rule not met).
+            line = f"  [chain_triggers] {cfg['name']} {side}   S={int(k)}/{int(far_strike)}"
+            if near_ltp is None or far_ltp is None:
+                missing = " + ".join(n for n, v in (("near", near_ltp), ("far", far_ltp)) if v is None)
+                print(f"{line}  NO PRICE ({missing} strike not in snapshot) — skipped", flush=True)
+                k += step
+                continue
+            debit = round(cfg["near_qty"] * near_ltp + cfg["far_qty"] * far_ltp, 2)
+            net = f"credit {-debit:g}" if debit < 0 else f"debit {debit:g}"
+            line += f"  near={near_ltp} far={far_ltp} oi={int(near_oi or 0):,}/{int(far_oi or 0):,} -> {net}"
+            thin = [f"{n} OI {int(v or 0):,} < {m:,}" for n, v, m in
+                    (("near", near_oi, cfg["near_min_oi"]), ("far", far_oi, cfg["far_min_oi"])) if (v or 0) < m]
+            if thin:
+                print(f"{line}  NOT LIQUID ({'; '.join(thin)}) — skipped", flush=True)
+            else:
+                cands.append((debit, k, far_strike, near_ltp, far_ltp))
+                verdict = f"MET, {_debit_conviction(cfg, debit)}" if debit < thr else "not met"
+                print(f"{line}  ({verdict})", flush=True)
             k += step
-        thr = cfg["max_debit_pts"]
-        rule_label = (f"debit < {thr:g}" if thr > 0 else f"credit > {-thr:g}") + f" (strikes {int(lo)}-{int(hi)})"
         if not cands:
-            print(f"  [chain_triggers] {cfg['name']} {side}: E={int(entry)} spot={spot:.1f} no liquid strike priced in {int(lo)}-{int(hi)}", flush=True)
+            print(f"  [chain_triggers] {cfg['name']} {side}: no liquid strike priced in {int(lo)}-{int(hi)}", flush=True)
             continue
         cands.sort()   # best (lowest debit = largest credit) first
         met_list = [c for c in cands if c[0] < thr]
         best = cands[0]
         net_label = f"credit {-best[0]:g}" if best[0] < 0 else f"debit {best[0]:g}"
-        print(f"  [chain_triggers] {cfg['name']} {side}: E={int(entry)} spot={spot:.1f} best S={int(best[1])}/{int(best[2])} "
+        print(f"  [chain_triggers] {cfg['name']} {side}: best S={int(best[1])}/{int(best[2])} "
               f"near={best[3]} far={best[4]} -> {net_label}; {len(met_list)} of {len(cands)} liquid strikes meet the rule", flush=True)
         for debit, strike, far_strike, near_ltp, far_ltp in met_list:   # every qualifying strike fires (once per conviction tier)
             _fire_chain_signal(cfg, side, symbol, ts, spot, today, int(strike), _debit_conviction(cfg, debit), -debit, [

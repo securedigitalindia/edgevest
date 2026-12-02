@@ -2,7 +2,7 @@
 
 How to cut and ship an EdgeVest release — versioning convention, backend
 steps, frontend steps, and the current outstanding items as of the last time
-this doc was updated (see the newest "Status as of" section below — currently 2026-12-02, `v7.8.6`).
+this doc was updated (see the newest "Status as of" section below — currently 2026-12-02, `v7.8.7`).
 
 ## Branching model
 
@@ -129,7 +129,7 @@ Whenever a tag is created (and pushed), the same message must list the exact ste
 5. anything that surprises on the first market morning (deleted drafts, newly enabled triggers, message volume);
 6. how to roll back.
 
-## Status as of 2026-12-02 (`v7.8.6` — backend-only; chain-trigger series v7.8.2 → v7.8.6)
+## Status as of 2026-12-02 (`v7.8.7` — backend-only; chain-trigger series v7.8.2 → v7.8.7)
 
 | Tag | What | Backend | Frontend | Schema |
 |---|---|---|---|---|
@@ -139,6 +139,9 @@ Whenever a tag is created (and pushed), the same message must list the exact ste
 | `v7.8.4` | triggers fire per strike and again on each conviction rise (no once-per-side-per-day cap) | restart web + poller | none | **new table `chain_trigger_signals`** — creates itself on first use; optional `python poller.py init` (idempotent) |
 | `v7.8.5` | **hotfix:** v7.8.4 accidentally deleted `_EVALUATORS` / `_NO_FUT_TYPES` from `live/chain_triggers.py` → every cycle logged `[chain triggers failed]  name '_EVALUATORS' is not defined`, no drafts/alerts since v7.8.4 went live; restored both | restart poller | none | none |
 | `v7.8.6` | option-chain capture + chain triggers every **1 min** (was 5), both in one background thread off the 5s loop; 16:00 EOD thins `option_chain_5m` days older than 7 to the 5-min slots (table name kept) | restart poller | none | none (no new table/column) |
+| `v7.8.7` | logging only: diagonal / B1S4 triggers log every scanned strike (price, OI, debit/credit, MET+conviction / not met / NOT LIQUID with which leg / NO PRICE); vertical log adds expiry, missing-price and which-leg-illiquid detail. Firing unchanged | restart poller | none | none |
+
+Release steps for `v7.8.7` on EC2: `cd /home/ubuntu/edgevest && git fetch --tags && git checkout main && git pull && git describe --tags` (must print `v7.8.7`) → `sudo systemctl restart edgevest-poller` (+ `edgevest-web` for the version string) → `sudo journalctl -u edgevest-poller --since today --no-pager | grep 'NIFTY_DIAG_1X3_1000 PE' | tail -12` (expect a header line, one `S=…/…` line per strike, then the `best S=` summary). ~46 chain-trigger log lines/min (~17k/day). Rollback: `git checkout v7.8.6` + restart poller.
 
 Release steps for `v7.8.6` on EC2: `cd /home/ubuntu/edgevest && git fetch --tags && git checkout main && git pull && git describe --tags` (must print `v7.8.6`) → `sudo systemctl restart edgevest-poller` (+ `edgevest-web` for the version string) → `sudo journalctl -u edgevest-poller --since today --no-pager | grep -E 'option_chain_capture|chain_trigger|option chain cycle' | tail -60` (expect a `ts=…` capture line every minute, chain-trigger lines after each; frequent `previous run still in progress — skipping this minute` = cycle slower than 1 min). After 16:00: `Thinning option-chain snapshots… Deleted N row(s)` (0 for the first 7 days). Heads-up: more drafts/Telegram alerts than at 5-min (thresholds were tuned on 5-min data); ~180 MB/day extra DB growth for the first week before thinning kicks in — check `df -h`. Rollback: `git checkout v7.8.5` + restart poller (1-min rows already stored are harmless).
 
